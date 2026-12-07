@@ -1,0 +1,16 @@
+{
+  "method": "POST",
+  "target": "/v2/run?format=json&session=kbdriver-bg&request_id=82962c4318854c669a91251a44682998",
+  "request_id": "82962c4318854c669a91251a44682998",
+  "session": "kbdriver-bg",
+  "kid": "main",
+  "ts": "1796569642",
+  "nonce": "94f4f729b7c73ba2",
+  "body_hex": "3631363337340a",
+  "body_sha256": "74d198ec5099af2d22d55a52d07c50e7e97089ccb9d28ab8c51e2eb08f19892c",
+  "response_sha256": "68139923ca060b4f3277bac52b192a0e079dec5b8d97ffa4512cbd0ecc39bbf3",
+  "response_bytes": 1035,
+  "proof": "2b55a2f495827dcce2a589356666643b8e926cd3ff713cfee25ba297dbd2e632",
+  "response_text": "{\"meanwhile\": [\"1.2s since the last reply\"], \"picture_changed\": false, \"screen\": {\"app\": \"com.example.notes\", \"activity\": \"com.example.notes/.MainActivity\", \"width\": 720, \"height\": 1560, \"generation\": 1, \"image\": \"http://127.0.0.1:18765/v2/shot/example.jpg\", \"image_has_strip\": false, \"elements\": [{\"n\": 1, \"text\": \"Example note\", \"x\": 360, \"y\": 200, \"box\": [100, 180, 620, 220], \"source\": \"ocr\"}, {\"n\": 2, \"text\": \"OK\", \"x\": 600, \"y\": 1400, \"box\": [560, 1380, 640, 1420], \"source\": \"ocr\"}], \"elements_total\": 2}, \"timing\": {\"phone_ms\": 120, \"action_ms\": 100, \"look_ms\": 20, \"track_ms\": 0, \"picture_ms\": 0}, \"outcome\": \"done\", \"steps\": [], \"stopped_at\": null, \"done\": [\"looked (screen settled, 0.2s)\"], \"notes\": [], \"ok\": true, \"exit\": 0, \"code\": \"OK\", \"session\": \"kbdriver-bg\", \"text\": \"[Done]\\nlooked (screen settled, 0.2s)\\n\\n[Now] com.example.notes/.MainActivity screen 720x1560\\n#1 \\u201cExample note\\u201d (360,200)\\n#2 \\u201cOK\\u201d (600,1400)\\n\", \"images\": [], \"next\": \"none\", \"request_id\": \"82962c4318854c669a91251a44682998\"}",
+  "note": "Synthetic response body substituted for publication (the live body held real screen text). Stored proof is the original live value (2b55a2f4...) \u2014 it no longer corresponds to the redacted body. Nonce, kid, target and body fields are the live ones; the suite recomputes proofs over the redacted body with a synthetic key. Secret/token values NOT included."
+}

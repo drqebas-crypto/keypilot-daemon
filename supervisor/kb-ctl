@@ -1,0 +1,71 @@
+#!/usr/bin/env python3
+"""kb-ctl — control the KB-driver supervisor (Feature A).
+
+  kb-ctl start            clear the STOPPED latch, start supervisor
+  kb-ctl stop [--force]   write STOPPED first, then stop supervisor +
+                          daemon (default waits up to 45 s for a fresh
+                          open INTENT; --force skips the wait)
+  kb-ctl restart          stop, then start
+  kb-ctl status           supervisor / daemon / :8773 / latch state
+  kb-ctl ensure           idempotent boot/knock hook: silent no-op
+                          when latched or already running, else start
+
+Only kb-ctl start may clear the STOPPED latch, and only on a fresh
+explicit owner "Start" / "Go". Neither the supervisor, kb-ctl ensure,
+nor the boot script may ever remove it. While set, the daemon stays
+down across knocks and reboots.
+
+Stdlib only. Shares paths/latch/lock helpers with
+kb_driver_supervisor.py in the same directory.
+"""
+import argparse
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import kb_driver_supervisor as sup  # noqa: E402
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(
+        prog="kb-ctl",
+        description="Control the KB-driver supervisor.")
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    sp = sub.add_parser(
+        "start", help="clear latch, start supervisor")
+    sp.add_argument("--actor", default="owner-local",
+                    help="who ordered the start (default owner-local)")
+    sp.set_defaults(fn=sup.cmd_start)
+
+    sp = sub.add_parser(
+        "stop", help="latch + stop daemon (graceful by default)")
+    sp.add_argument("--force", action="store_true",
+                    help="skip the 45 s open-INTENT wait")
+    sp.add_argument("--reason", default="kb-ctl stop")
+    sp.add_argument("--actor", default="owner-local")
+    sp.set_defaults(fn=sup.cmd_stop)
+
+    sp = sub.add_parser("restart", help="stop, then start")
+    sp.add_argument("--force", action="store_true")
+    sp.add_argument("--reason", default="kb-ctl restart")
+    sp.add_argument("--actor", default="owner-local")
+    sp.set_defaults(fn=sup.cmd_restart)
+
+    sp = sub.add_parser(
+        "status", help="show supervisor / daemon / :8773 / latch")
+    sp.set_defaults(fn=sup.cmd_status)
+
+    sp = sub.add_parser(
+        "ensure",
+        help="idempotent boot/knock hook (silent no-op when latched "
+             "or already running)")
+    sp.set_defaults(fn=sup.cmd_ensure)
+
+    args = p.parse_args(argv)
+    return args.fn(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
