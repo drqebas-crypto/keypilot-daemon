@@ -120,5 +120,4 @@ python3 -m unittest test_supervisor_slow.py  # production timings
 
 ## Licence
 
-MIT (proposed — see `LICENCE`). The licence choice is not yet
-decided by the project owner; this file states the proposal.
+MIT — see `LICENCE`.
