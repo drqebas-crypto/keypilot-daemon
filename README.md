@@ -9,8 +9,9 @@ taking over the screen the owner is using.
 ## Components
 
 - `kb_driver.py` — the daemon (HTTP on `127.0.0.1:8773`). Version
-  5.2.7.
-- `test_anchor_ticket.py` — the daemon's host test suite (324 checks).
+  5.2.8.
+- `test_anchor_ticket.py` — the daemon's host test suite (318 checks
+  passing, 14 skipped without `KB_APP_REPO`).
 - `fixtures/` — canned screen dumps, vscreen responses and a proof
   triple the suite replays.
 - `supervisor/` — `kb_driver_supervisor.py` + `kb-ctl`: the Feature A
@@ -121,3 +122,18 @@ python3 -m unittest test_supervisor_slow.py  # production timings
 ## Licence
 
 MIT — see `LICENCE`.
+
+## stale_ref + compact tree (v5.2.8)
+
+Digest lists carry `seq`, `boot_id`, `tree_hash`, `taken_ms`.
+`GET /digest?format=md` adds a compact Markdown rendering (`md`):
+bold `**[eN]**` = actionable, plain `[eN]` = static; add
+`&interactive=1` to drop static lines (numbering kept), `&coords=1`
+for centres. Pass `seq`/`boot_id`/`format` back with `tap_n`.
+A stale tap returns HTTP 409 `{"error":"stale_ref","reason":...,
+"not_dispatched":true,"fresh":{...new list...},
+"target_now":{...}}` — nothing was tapped; re-decide from
+`fresh`; never resend the same n with the new hash without
+re-reading its label. Two stale_refs in a row on one target: stop
+and report, the screen is unstable. The driver never retries or
+re-targets itself.

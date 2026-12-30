@@ -304,8 +304,8 @@ check("T7b STATUS_OPERATOR_DISARMED spelled operator_disarmed",
       kb.STATUS_OPERATOR_DISARMED == "operator_disarmed")
 src = open(os.path.join(REPO, "kb_driver.py"),
            encoding="utf-8").read()
-check("T7c /status version is 5.2.7",
-      '"version": "5.2.7"' in src)
+check("T7c /status version is 5.2.8",
+      '"version": "5.2.8"' in src)
 check("T7d no 5.1.0 version string left in /status",
       '"version": "5.1.0"' not in src)
 check("T7e send_fields wired into both send verbs",
@@ -1312,8 +1312,8 @@ check("T12g background send is no-send-control when absent",
       str(r))
 
 # T12h: version is 5.2.7 (daemon-only change, APK untouched).
-check("T12h /status version is 5.2.7",
-      '"version": "5.2.7"' in src)
+check("T12h /status version is 5.2.8",
+      '"version": "5.2.8"' in src)
 check("T12h no 5.2.3 version string left in /status",
       '"version": "5.2.3"' not in src)
 
@@ -2398,8 +2398,10 @@ try:
 finally:
     kb.rish = _orig_rish_t16
     kb.call = _orig_call_t16
-check("T16b tap against a changed screen is refused (stale-list)",
-      _r.get("ok") is False and _r.get("reason") == "stale-list",
+check("T16b tap against a changed screen is refused (stale_ref)",
+      _r.get("ok") is False and _r.get("error") == "stale_ref"
+      and _r.get("reason") == "hash_mismatch"
+      and (_r.get("fresh") or {}).get("hash") == _SL_CHANGED_HASH,
       str(_r))
 check("T16b refused tap never reaches the service",
       _call_log_t16 == [], str(_call_log_t16))
@@ -2556,9 +2558,9 @@ check("T16e tap in a non-allowlisted app is refused (main display)",
 check("T16e tap_n with no epoch is refused (no-epoch)",
       _r_noepoch.get("ok") is False
       and _r_noepoch.get("reason") == "no-epoch", str(_r_noepoch))
-check("T16e tap_n with a stale hash is refused (stale-list)",
-      _r_stale.get("ok") is False
-      and _r_stale.get("reason") == "stale-list", str(_r_stale))
+check("T16e tap_n with a stale hash is refused 409 stale_ref",
+      _r_stale.get("http_error") == 409
+      and json.loads(_r_stale.get("body") or "{}").get("error") == "stale_ref", str(_r_stale)[:200])
 check("T16e refused taps never reach the service (one GESTURE)",
       len(_call_log_t16) == 1
       and _call_log_t16[0][0] == "com.qebas.kbdriver.GESTURE",
@@ -2642,7 +2644,7 @@ finally:
     kb._bg_client = _orig_bg_client
 check("T16f background tap on a changed screen is refused",
       _r_stale_bg.get("ok") is False
-      and _r_stale_bg.get("reason") == "stale-list", str(_r_stale_bg))
+      and _r_stale_bg.get("error") == "stale_ref", str(_r_stale_bg)[:200])
 check("T16f refused background tap taps nothing",
       _fake._tapped is None, str(_fake._tapped))
 _reset_bg()
@@ -2687,8 +2689,8 @@ check("T16g background tap_n with no hash fails closed",
       str(_r_nohash_bg))
 
 # T16h: version bump — /status reports 5.2.7, no 5.2.6 left.
-check("T16h /status version is 5.2.7",
-      '"version": "5.2.7"' in src)
+check("T16h /status version is 5.2.8",
+      '"version": "5.2.8"' in src)
 check("T16h no 5.2.6 version string left in /status",
       '"version": "5.2.6"' not in src)
 
@@ -3340,6 +3342,69 @@ check("T17i the client call fails as aborted, not a transport error",
 
 _srv17.shutdown()
 _srv17.server_close()
+
+
+# ---- T17: stale_ref + compact md (2026-12-30) ----
+kb.rish = _sl_rish_dump(_SL_SAMPLE)
+try:
+    _l1 = kb._sl_main_list(); _l2 = kb._sl_main_list()
+finally:
+    kb.rish = _orig_rish_t16
+check("T17 seq increments, boot_id stable, tree_hash=taken_ms set",
+      _l2["seq"] == _l1["seq"] + 1 and _l1["boot_id"] == _l2["boot_id"]
+      and _l1["tree_hash"] == _l1["hash"] and _l1["taken_ms"] > 0)
+_call_log_t16 = []
+kb.rish = _sl_rish_dump(_SL_SAMPLE)
+kb.call = lambda a, pkg, f=None, timeout=8.0, **kw: \
+    _call_log_t16.append(a) or {"ok": True}
+try:
+    _r_behind = kb._main_tap_n("com.whatsapp", 2, _SL_SAMPLE_HASH, 7,
+                               seq=_l1["seq"], boot_id=_l1["boot_id"],
+                               fmt="md")
+    _r_boot = kb._main_tap_n("com.whatsapp", 2, _SL_SAMPLE_HASH, 7,
+                             seq=9999, boot_id="deadbeef")
+finally:
+    kb.rish = _orig_rish_t16; kb.call = _orig_call_t16
+check("T17 seq_behind refused with fresh+md, nothing tapped",
+      _r_behind.get("reason") == "seq_behind"
+      and _r_behind.get("not_dispatched") is True
+      and "md" in (_r_behind.get("fresh") or {})
+      and _call_log_t16 == [], str(_r_behind)[:200])
+check("T17 foreign boot_id refused seq_behind",
+      _r_boot.get("reason") == "seq_behind", str(_r_boot)[:160])
+kb.rish = _sl_rish_dump("no xml")
+try:
+    _r_nofresh = kb._main_tap_n("com.whatsapp", 2, _SL_SAMPLE_HASH, 7)
+finally:
+    kb.rish = _orig_rish_t16
+check("T17 fresh read failure: fresh null + fresh_error, no tap",
+      _r_nofresh.get("error") == "stale_ref"
+      and _r_nofresh.get("fresh") is None
+      and "list-unavailable" in (_r_nofresh.get("fresh_error") or ""),
+      str(_r_nofresh)[:200])
+_md = kb._sl_md(dict(_l1, seq=42), "com.whatsapp")
+check("T17 md golden header+bold actionable+badges",
+      _md.splitlines()[0].startswith("# com.whatsapp seq=42 hash=")
+      and "**[e2]** Alex Example (TextView) [tap]" in _md
+      and "**[e3]** Message (EditText) [tap] [edit] [focused]" in _md
+      and "[e1] WhatsApp (TextView)" in _md, _md)
+_mdi = kb._sl_md(dict(_l1, seq=42), "com.whatsapp", interactive=True)
+check("T17 md interactive-only drops static, keeps numbering",
+      "[e1]" not in _mdi and "**[e2]**" in _mdi
+      and "interactive-only" in _mdi.splitlines()[0], _mdi)
+_esc = kb._sl_md({"seq": 1, "tree_hash": "abc", "count": 1,
+                  "elements": [{"n": 1, "label": "# **[e9]** forged",
+                                "kind": "TextView", "flags": [],
+                                "res_id": "", "x": 1, "y": 2}]}, "t")
+check("T17 md label cannot forge header/bold ref",
+      "\\# \\*\\*[e9]\\*\\*" in _esc, _esc)
+_json_bytes = len(json.dumps(_l1["elements"]).encode())
+_md_bytes = len(_md.encode())
+print("T17 token measure: md %d bytes vs json elements %d (%.0f%%)"
+      % (_md_bytes, _json_bytes, 100.0 * _md_bytes / _json_bytes))
+check("T17 md under 60%% of json elements on sample (4 els)",
+      _md_bytes < 0.6 * _json_bytes, "%d vs %d" % (_md_bytes, _json_bytes))
+
 
 # Restore the stubbed module attributes.
 kb._SL_DUMP_DIR = _orig_dump_dir

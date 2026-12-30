@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
 """KB Driver daemon v2 (keyboard-driver project, 2026-11-05).
+v5.2.8-daemon (stale_ref + compact tree, 2026-12-30): digest
+lists carry seq/boot_id/tree_hash/taken_ms; tap_n takes
+seq/boot_id/format; a stale tap refuses HTTP 409 stale_ref
+with the fresh list inline and not_dispatched=true (nothing
+was tapped), so the caller re-decides in one round trip.
+Digest format=md adds a compact Markdown rendering.
 v5.2.7-daemon (tap-by-number, 2026-12-07): each digest now
 carries a numbered element list (number, label, kind, flags,
 resource-id, centre + list hash, F4.1 principle from
@@ -2105,6 +2111,118 @@ def _sl_fetch_dump_xml():
     return xml_text[start:], None
 
 
+# ---- stale_ref + compact md (2026-12-30, spec stale-ref-compact) ----
+_SNAP_LOCK = threading.Lock()
+_SNAP_SEQ = [0]
+_BOOT_ID = secrets.token_hex(4)
+
+
+def _snap_issue():
+    with _SNAP_LOCK:
+        _SNAP_SEQ[0] += 1
+        return _SNAP_SEQ[0]
+
+
+def _snap_last():
+    with _SNAP_LOCK:
+        return _SNAP_SEQ[0]
+
+
+def _sl_escape_label(label):
+    t = " ".join(str(label or "").split())
+    if len(t) > 80:
+        t = t[:79] + "\u2026"
+    t = t.replace("*", "\\*")
+    if t[:1] in ("#", "*"):
+        t = "\\" + t
+    return t
+
+
+def _sl_md(lst, title="", interactive=False, coords=False):
+    head = "# %s seq=%s hash=%s n=%s" % (
+        _sl_escape_label(title) or "screen", lst.get("seq"),
+        lst.get("tree_hash") or lst.get("hash"), lst.get("count"))
+    if lst.get("degraded"):
+        head += " [degraded]"
+    if interactive:
+        head += " interactive-only"
+    lines = [head]
+    for e in lst.get("elements") or []:
+        flags = e.get("flags") or []
+        actionable = any(f in flags for f in ("tap", "edit", "scroll"))
+        if interactive and not actionable:
+            continue
+        label = _sl_escape_label(e.get("label")) or _sl_escape_label(
+            e.get("kind")) or _sl_escape_label(e.get("res_id"))
+        badges = []
+        for b in ("tap", "edit", "scroll", "focused", "ocr"):
+            if b in flags:
+                badges.append("[%s]" % b)
+        if "on" in flags or "off" in flags:
+            badges.append("[check]")
+        if e.get("label") == "[password]":
+            badges.append("[password]")
+        ref = "**[e%d]**" % e["n"] if actionable else "[e%d]" % e["n"]
+        line = "%s %s (%s)" % (ref, label, e.get("kind") or "node")
+        if badges:
+            line += " " + " ".join(badges)
+        if coords:
+            line += " @%s,%s" % (e.get("x"), e.get("y"))
+        lines.append(line)
+    return "\n".join(lines)
+
+
+def _sl_stamp(lst, title="", fmt=None, interactive=False, coords=False):
+    lst["seq"] = _snap_issue()
+    lst["boot_id"] = _BOOT_ID
+    lst["tree_hash"] = lst.get("hash")
+    lst["taken_ms"] = int(time.time() * 1000)
+    if fmt == "md":
+        lst["md"] = _sl_md(lst, title, interactive, coords)
+    return lst
+
+
+def _sl_add_md(lst, title="", fmt=None, interactive=False, coords=False):
+    if fmt == "md" and isinstance(lst, dict):
+        lst["md"] = _sl_md(lst, title, interactive, coords)
+    return lst
+
+
+def _stale_ref(reason, seq, list_hash, fresh, n, title="",
+               fmt=None, interactive=False, coords=False,
+               fresh_error=None):
+    if fresh is not None:
+        _sl_add_md(fresh, title, fmt, interactive, coords)
+        els = fresh.get("elements") or []
+        target = ({"n": els[n - 1]["n"], "label": els[n - 1]["label"]}
+                  if 1 <= n <= len(els) else None)
+    else:
+        target = None
+    out = {"ok": False, "error": "stale_ref", "reason": reason,
+           "not_dispatched": True,
+           "legacy_reason": "stale-list",
+           "detail": "screen changed since the list was printed; "
+                     "re-decide from fresh, never resend blind",
+           "decided_from": {"seq": seq, "tree_hash": list_hash},
+           "fresh": fresh, "target_now": target}
+    if fresh_error:
+        out["fresh_error"] = fresh_error
+    return out
+
+
+def _seq_stale(seq, boot_id):
+    """True if caller decided from a superseded snapshot. Omitted
+    seq/boot_id = transition behaviour (hash check still applies)."""
+    if seq is None or boot_id is None:
+        return False
+    if boot_id != _BOOT_ID:
+        return True
+    try:
+        return int(seq) < _snap_last()
+    except (TypeError, ValueError):
+        return True
+
+
 def _sl_main_list():
     """Numbered list for the main display: fresh dump + parse.
     Never raises and never fails the caller — on any dump/parse
@@ -2112,15 +2230,15 @@ def _sl_main_list():
     digest still returns."""
     xml_text, err = _sl_fetch_dump_xml()
     if xml_text is None:
-        return {"elements": [], "hash": None, "count": 0,
-                "degraded": True, "dropped_chars": 0, "error": err}
+        return _sl_stamp({"elements": [], "hash": None, "count": 0,
+                "degraded": True, "dropped_chars": 0, "error": err})
     elements, info = _sl_parse_dump(xml_text)
-    return {"elements": _sl_wire(elements),
+    return _sl_stamp({"elements": _sl_wire(elements),
             "hash": _sl_list_hash(elements) if elements else None,
             "count": len(elements),
             "degraded": info["degraded"],
             "dropped_chars": info["dropped_chars"],
-            "error": info["error"]}
+            "error": info["error"]})
 
 
 def _sl_bg_kept(els):
@@ -2172,13 +2290,14 @@ def _sl_bg_list(els):
                          "flags": ["ocr"] if source == "ocr" else [],
                          "x1": x1, "y1": y1, "x2": x2, "y2": y2,
                          "vscreen_n": el.get("n")})
-    return {"elements": _sl_wire(elements),
+    return _sl_stamp({"elements": _sl_wire(elements),
             "hash": _sl_list_hash(elements) if elements else None,
             "count": len(elements),
-            "degraded": False, "dropped_chars": 0, "error": None}
+            "degraded": False, "dropped_chars": 0, "error": None})
 
 
-def _main_tap_n(pkg, n, list_hash, epoch):
+def _main_tap_n(pkg, n, list_hash, epoch, seq=None, boot_id=None,
+                fmt=None, interactive=False, coords=False):
     """Tap element N (1-based) from the most recent main-display
     list. The caller passes the list hash from its digest; the
     screen is re-dumped here and the hash compared — a mismatch
@@ -2194,14 +2313,18 @@ def _main_tap_n(pkg, n, list_hash, epoch):
         return {"ok": False, "reason": "bad-number"}
     if not list_hash or not isinstance(list_hash, str):
         return {"ok": False, "reason": "no-list-hash"}
+    seq_behind = _seq_stale(seq, boot_id)
     lst = _sl_main_list()
     if lst["error"] and not lst["elements"]:
-        return {"ok": False, "reason": "list-unavailable",
-                "detail": lst["error"]}
+        return _stale_ref("fresh_unavailable", seq, list_hash, None, n,
+                          pkg, fmt, interactive, coords,
+                          fresh_error="list-unavailable: %s" % lst["error"])
+    if seq_behind:
+        return _stale_ref("seq_behind", seq, list_hash, lst, n,
+                          pkg, fmt, interactive, coords)
     if lst["hash"] != list_hash:
-        return {"ok": False, "reason": "stale-list",
-                "detail": "screen changed since the list was printed; "
-                          "list again and tap from the fresh list"}
+        return _stale_ref("hash_mismatch", seq, list_hash, lst, n,
+                          pkg, fmt, interactive, coords)
     if n > len(lst["elements"]):
         return {"ok": False, "reason": "bad-number",
                 "detail": "list has %d elements" % len(lst["elements"])}
@@ -2215,7 +2338,8 @@ def _main_tap_n(pkg, n, list_hash, epoch):
             "x": e["x"], "y": e["y"]}
 
 
-def _bg_tap_n(pkg, n, list_hash):
+def _bg_tap_n(pkg, n, list_hash, seq=None, boot_id=None,
+              fmt=None, interactive=False, coords=False):
     """Tap element N (1-based) from the most recent background
     list. Same staleness rule as the main route: the screen is
     re-looked here and the hash compared — mismatch refuses with
@@ -2239,11 +2363,14 @@ def _bg_tap_n(pkg, n, list_hash):
         els = client.get_elements()
     except _VScreenError as e:
         return {"ok": False, "reason": "tap-failed:%s" % e}
+    seq_behind = _seq_stale(seq, boot_id)
     lst = _sl_bg_list(els)
+    if seq_behind:
+        return _stale_ref("seq_behind", seq, list_hash, lst, n,
+                          pkg, fmt, interactive, coords)
     if lst["hash"] != list_hash:
-        return {"ok": False, "reason": "stale-list",
-                "detail": "screen changed since the list was printed; "
-                          "list again and tap from the fresh list"}
+        return _stale_ref("hash_mismatch", seq, list_hash, lst, n,
+                          pkg, fmt, interactive, coords)
     if n > len(lst["elements"]):
         return {"ok": False, "reason": "bad-number",
                 "detail": "list has %d elements" % len(lst["elements"])}
@@ -2259,9 +2386,16 @@ def _bg_tap_n(pkg, n, list_hash):
         client.tap_element(el)
     except _VScreenError as e:
         if "STALE_ELEMENT" in str(e):
-            return {"ok": False, "reason": "stale-list",
-                    "detail": "element moved between look and tap; "
-                              "list again and tap from the fresh list"}
+            try:
+                fresh = _sl_bg_list(client.get_elements())
+                return _stale_ref("element_gone", seq, list_hash,
+                                  fresh, n, pkg, fmt, interactive,
+                                  coords)
+            except Exception as e2:
+                return _stale_ref("element_gone", seq, list_hash,
+                                  None, n, pkg, fmt, interactive,
+                                  coords,
+                                  fresh_error="stale-list: %s" % e2)
         out = {"ok": False, "reason": "tap-failed:%s" % e}
         info = _vscreen_exc_info(e)
         if info:
@@ -2273,7 +2407,7 @@ def _bg_tap_n(pkg, n, list_hash):
             "vscreen_n": el.get("n")}
 
 
-def _bg_digest(pkg):
+def _bg_digest(pkg, fmt=None, interactive=False, coords=False):
     """Background digest: the virtual display's current elements,
     with a background-only sequence number. Separate from the main
     DIGEST (different seq space, different source). No epoch. The
@@ -2297,7 +2431,8 @@ def _bg_digest(pkg):
         return {"ok": True, "display": "background", "pkg": pkg,
                 "seq": _bg["seq"], "changed": changed, "hash": h,
                 "digest": {"pkg": pkg, "nodes": nodes},
-                "list": _sl_bg_list(els)}
+                "list": _sl_add_md(_sl_bg_list(els), pkg, fmt,
+                                   interactive, coords)}
     finally:
         _bg_release_turn()
 
@@ -2320,7 +2455,12 @@ def _bg_act(data):
                            int(data.get("max_ms", 15000)))
         if kind == "tap_n":
             return _bg_tap_n(pkg, data.get("n"),
-                             data.get("list_hash"))
+                             data.get("list_hash"),
+                             seq=data.get("seq"),
+                             boot_id=data.get("boot_id"),
+                             fmt=data.get("format"),
+                             interactive=bool(data.get("interactive")),
+                             coords=bool(data.get("coords")))
         if kind == "set_text":
             target, terr = _bg_composer_target(data)
             if target is None:
@@ -4427,7 +4567,13 @@ class H(BaseHTTPRequestHandler):
                 # epoch gates above already applied; _main_tap_n
                 # re-dumps and refuses on a stale list hash.
                 out = _main_tap_n(pkg, data.get("n"),
-                                  data.get("list_hash"), int(epoch))
+                                  data.get("list_hash"), int(epoch),
+                                  seq=data.get("seq"),
+                                  boot_id=data.get("boot_id"),
+                                  fmt=data.get("format"),
+                                  interactive=bool(
+                                      data.get("interactive")),
+                                  coords=bool(data.get("coords")))
             elif kind == "set_text":
                 text = data.get("text", "")
                 b64 = base64.b64encode(text.encode("utf-8")).decode()
@@ -4831,7 +4977,9 @@ class H(BaseHTTPRequestHandler):
         else:
             out = {"error": "unknown path"}
         payload = json.dumps(out, ensure_ascii=False).encode("utf-8")
-        self.send_response(status_code)
+        self.send_response(409 if isinstance(out, dict)
+                           and out.get("error") == "stale_ref"
+                           else status_code)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(payload)))
         self.end_headers()
@@ -4968,6 +5116,9 @@ class H(BaseHTTPRequestHandler):
             except Exception:
                 wait_ms = 0
             wait_ms = max(0, min(wait_ms, 120000))
+            _fmt = q.get("format", [None])[0]
+            _inter = q.get("interactive", ["0"])[0] == "1"
+            _coords = q.get("coords", ["0"])[0] == "1"
             if _display_of(q) == "background":
                 # Background digest: the virtual display's elements,
                 # own seq space. pkg from the query, else the last
@@ -4981,7 +5132,7 @@ class H(BaseHTTPRequestHandler):
                     # digest interrupted by /abort ends as aborted.
                     try:
                         with _bg_lock:
-                            d = _bg_digest(pkg)
+                            d = _bg_digest(pkg, _fmt, _inter, _coords)
                     except _AbortError:
                         d = {"ok": False, "reason": "aborted"}
                     if d.get("ok"):
@@ -5018,7 +5169,9 @@ class H(BaseHTTPRequestHandler):
                         # with the error reported.
                         out = {"seq": r.get("seq"), "changed": r.get("changed"),
                                "hash": r.get("hash"), "digest": dg,
-                               "list": _sl_main_list()}
+                               "list": _sl_add_md(
+                                   _sl_main_list(), dg.get("pkg") or "",
+                                   _fmt, _inter, _coords)}
             payload = json.dumps(out, ensure_ascii=False).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
@@ -5034,7 +5187,7 @@ class H(BaseHTTPRequestHandler):
         # channel calls on this path, so the supervisor's probe can
         # never be wedged by exchange work (stage-3 named cause).
         wedge = _status_cache["wedge"]
-        out = {"service": "kb_driver", "port": PORT, "version": "5.2.7",
+        out = {"service": "kb_driver", "port": PORT, "version": "5.2.8",
                "build": "v2-2026-11-12",
                "allow": sorted(ALLOW), "wedge": wedge,
                "epoch_live": _status_cache["epoch"],
